@@ -2,6 +2,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import type { PaperclipConfig } from "@paperclipai/shared";
+import { resolveDefaultConfigPath } from "./home-paths.js";
 import { resolvePaperclipConfigPath, resolvePaperclipEnvPath } from "./paths.js";
 
 function nonEmpty(value: string | null | undefined): string | null {
@@ -113,6 +114,14 @@ function resolveWorktreeRuntimeContext(
   if (env.PAPERCLIP_IN_WORKTREE !== "true") return null;
 
   const configPath = resolvePaperclipConfigPath(overrideConfigPath);
+  // Guard against PAPERCLIP_IN_WORKTREE leaking into a non-worktree process:
+  // when no `.paperclip/config.json` is found via PAPERCLIP_CONFIG, override
+  // arg, or ancestor lookup, `resolvePaperclipConfigPath()` falls back to the
+  // host instance config. Repairing that path would overwrite the host's
+  // config + .env with worktree-derived values.
+  if (path.resolve(configPath) === path.resolve(resolveDefaultConfigPath())) {
+    return null;
+  }
   const envPath = resolvePaperclipEnvPath(configPath);
   const persistedEnv = readEnvEntries(envPath);
   const worktreeRoot = path.resolve(path.dirname(configPath), "..");

@@ -603,6 +603,58 @@ describe("worktree config repair", () => {
     expect(writtenConfig.auth.publicBaseUrl).toBe("https://paperclip.example");
   });
 
+  it("does not repair the host instance config when PAPERCLIP_IN_WORKTREE leaks into a non-worktree process", async () => {
+    const tempRoot = await fs.mkdtemp(path.join(os.tmpdir(), "paperclip-worktree-poisoning-guard-"));
+    const hostHome = path.join(tempRoot, ".paperclip");
+    const hostInstanceRoot = path.join(hostHome, "instances", "default");
+    const hostConfigPath = path.join(hostInstanceRoot, "config.json");
+    const hostEnvPath = path.join(hostInstanceRoot, ".env");
+    const hostCwd = path.join(tempRoot, "var", "www", "paperclip");
+    const isolatedHome = path.join(tempRoot, ".paperclip-worktrees");
+
+    await fs.mkdir(hostInstanceRoot, { recursive: true });
+    await fs.mkdir(hostCwd, { recursive: true });
+    const pristineHostConfig = {
+      ...buildLegacyConfig(hostInstanceRoot),
+      database: {
+        mode: "embedded-postgres" as const,
+        embeddedPostgresDataDir: path.join(hostInstanceRoot, "db"),
+        embeddedPostgresPort: 54329,
+        backup: {
+          enabled: true,
+          intervalMinutes: 60,
+          retentionDays: 30,
+          dir: path.join(hostInstanceRoot, "data", "backups"),
+        },
+      },
+      server: {
+        deploymentMode: "local_trusted" as const,
+        exposure: "private" as const,
+        host: "127.0.0.1",
+        port: 3101,
+        allowedHostnames: [],
+        serveUi: true,
+      },
+    };
+    const pristineHostConfigJson = JSON.stringify(pristineHostConfig, null, 2) + "\n";
+    await fs.writeFile(hostConfigPath, pristineHostConfigJson, "utf8");
+
+    process.chdir(hostCwd);
+    process.env.PAPERCLIP_IN_WORKTREE = "true";
+    process.env.PAPERCLIP_WORKTREE_NAME = "stale-leak";
+    process.env.PAPERCLIP_HOME = hostHome;
+    process.env.PAPERCLIP_INSTANCE_ID = "default";
+    process.env.PAPERCLIP_WORKTREES_DIR = isolatedHome;
+    delete process.env.PAPERCLIP_CONFIG;
+    delete process.env.PAPERCLIP_CONTEXT;
+
+    const result = maybeRepairLegacyWorktreeConfigAndEnvFiles();
+
+    expect(result).toEqual({ repairedConfig: false, repairedEnv: false });
+    expect(await fs.readFile(hostConfigPath, "utf8")).toBe(pristineHostConfigJson);
+    await expect(fs.access(hostEnvPath)).rejects.toThrow();
+  });
+
   it("can update the in-memory config when auth URL already includes a port", () => {
     const { config, changed } = applyRuntimePortSelectionToConfig(
       buildLegacyConfig("/tmp/shared", "http://my-host.ts.net:3100"),
